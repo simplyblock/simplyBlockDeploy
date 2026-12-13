@@ -143,6 +143,34 @@ SBCLI_BRANCH="${SBCLI_BRANCH:-}"
 NR_HUGEPAGES="${NR_HUGEPAGES:-}"
 SBCLI_REPO_URL="https://github.com/simplyblock-io/sbcli.git"
 
+# simplyblock/sbcli is private. The storage nodes install it from github.com
+# over HTTPS and carry no credential of their own, so without a token the
+# fetch answers 401 and git dies as
+#
+#   fatal: could not read Username for 'https://github.com'
+#
+# which reads as anything but a permissions problem. SBCLI_BRANCH=main hid it
+# for a long time, because the nodes' uv git cache already holds main and
+# nothing is fetched; R26.3 had to fetch, and failed on every node at once.
+#
+# The credential is built here and only here. `set +x` around it is load
+# bearing: this script runs under `set -exo pipefail` (line 2), so without it
+# the trace prints the token on the SBCLI_REPO_URL assignment, and again on
+# every command that interpolates it -- into the CI log, and into `ps` on each
+# node for the duration of the install.
+# The test itself runs with tracing off: `[[ -n "${SBCLI_READ_TOKEN}" ]]`
+# expands the token into the trace, so guarding only the assignment inside
+# the branch still prints it.
+{ set +x; } 2>/dev/null
+if [[ -n "${SBCLI_READ_TOKEN:-}" ]]; then
+    SBCLI_REPO_URL="https://x-access-token:${SBCLI_READ_TOKEN}@github.com/simplyblock-io/sbcli.git"
+    set -x
+    echo "Using an authenticated URL for sbcli (token from SBCLI_READ_TOKEN)"
+else
+    set -x
+    echo "SBCLI_READ_TOKEN is not set; sbcli will be fetched anonymously" >&2
+fi
+
 # Resolve SBCLI_BRANCH to a commit SHA before handing it to uv.
 #
 # `git+URL@REF` leaves uv to guess whether REF is a tag or a branch, and it
@@ -178,6 +206,9 @@ if [[ -n "${SBCLI_BRANCH}" ]]; then
         # it hides the message, not the exit status. git's stderr is kept
         # deliberately -- when the lookup fails that message is the only
         # thing that says why.
+        # Tracing off for the rest of the block: every line below
+        # interpolates SBCLI_REPO_URL, which carries the token.
+        { set +x; } 2>/dev/null
         _sbcli_sha="$( { GIT_TERMINAL_PROMPT=0 git ls-remote "${SBCLI_REPO_URL}" \
             "refs/heads/${SBCLI_BRANCH}" "refs/tags/${SBCLI_BRANCH}" \
             || true; } | head -1 | cut -f1)"
@@ -185,11 +216,15 @@ if [[ -n "${SBCLI_BRANCH}" ]]; then
             echo "Resolved SBCLI_BRANCH=${SBCLI_BRANCH} to ${_sbcli_sha}"
             _sbcli_ref="${_sbcli_sha}"
         else
-            echo "WARNING: could not resolve ${SBCLI_BRANCH} in ${SBCLI_REPO_URL};" \
+            # The URL is deliberately not echoed here: it may carry the token.
+            echo "WARNING: could not resolve ${SBCLI_BRANCH} in sbcli;" \
                  "passing it to uv as-is" >&2
         fi
+        set -x
     fi
+    { set +x; } 2>/dev/null
     SBCLI_INSTALL_SOURCE="git+${SBCLI_REPO_URL}@${_sbcli_ref}"
+    set -x
 fi
 SBCLI_INSTALL_SOURCE="${SBCLI_INSTALL_SOURCE:-${SBCLI_CMD}}"
 SPDK_IMAGE=""
@@ -542,6 +577,12 @@ install_sbcli_on_node() {
     ssh_exec "$node_ip" "$(declare -f setup_docker_proxy); setup_docker_proxy $PROXY_URL $INSECURE_URL"
 
     echo "Installing sbcli on node: $node_ip"
+    # Tracing off for this ssh_exec: SBCLI_INSTALL_SOURCE is interpolated
+    # into the command string, so with `set -x` the token would be printed
+    # into the CI log once per node. It still reaches the node's own `ps`
+    # for the length of the install -- the lab hosts are single-tenant and
+    # wiped per run, which is the only reason that is acceptable here.
+    { set +x; } 2>/dev/null
     ssh_exec "$node_ip" "
         old_pkg=\$(pip list 2>/dev/null | grep -i sbcli | awk '{print \$1}')
         if [[ -n \"\${old_pkg}\" ]]; then
@@ -561,6 +602,7 @@ install_sbcli_on_node() {
         UV_TOOL_BIN_DIR=${UV_INSTALL_DIR} ${UV_BIN} tool install --force \
             --python ${SBCLI_PYTHON_VERSION} ${SBCLI_INSTALL_SOURCE}
     "
+    set -x
     if [ -n "${SIMPLY_BLOCK_DOCKER_IMAGE+x}" ]; then
         ssh_exec "$node_ip" "for f in \$(find /usr /root ~/.local -name env_var -path '*/site-packages/simplyblock_core/*' 2>/dev/null); do sed -i \"s#^\(SIMPLY_BLOCK_DOCKER_IMAGE=\).*#\1${SIMPLY_BLOCK_DOCKER_IMAGE}#\" \"\$f\"; done"
     fi
