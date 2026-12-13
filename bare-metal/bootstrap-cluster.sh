@@ -169,9 +169,18 @@ SBCLI_REPO_URL="https://github.com/simplyblock-io/sbcli.git"
 if [[ -n "${SBCLI_BRANCH}" ]]; then
     _sbcli_ref="${SBCLI_BRANCH}"
     if [[ ! "${_sbcli_ref}" =~ ^[0-9a-f]{40}$ ]]; then
-        _sbcli_sha="$(git ls-remote "${SBCLI_REPO_URL}" \
-            "refs/heads/${SBCLI_BRANCH}" "refs/tags/${SBCLI_BRANCH}" 2>/dev/null \
-            | head -1 | cut -f1)"
+        # `|| true` on the whole substitution, not just the git call: the
+        # script runs under `set -exo pipefail` (line 2), so a failing
+        # ls-remote fails the pipeline at the assignment and aborts before
+        # the fallback below can run. Run 49097977455 died exactly there,
+        # with rc=128 and an empty _sbcli_sha, when the runner could not
+        # reach github.com. A bare 2>/dev/null does not help, and is worse:
+        # it hides the message, not the exit status. git's stderr is kept
+        # deliberately -- when the lookup fails that message is the only
+        # thing that says why.
+        _sbcli_sha="$( { GIT_TERMINAL_PROMPT=0 git ls-remote "${SBCLI_REPO_URL}" \
+            "refs/heads/${SBCLI_BRANCH}" "refs/tags/${SBCLI_BRANCH}" \
+            || true; } | head -1 | cut -f1)"
         if [[ -n "${_sbcli_sha}" ]]; then
             echo "Resolved SBCLI_BRANCH=${SBCLI_BRANCH} to ${_sbcli_sha}"
             _sbcli_ref="${_sbcli_sha}"
