@@ -141,7 +141,47 @@ METRICS_RETENTION_PERIOD=""
 SBCLI_CMD="${SBCLI_CMD:-sbctl}"
 SBCLI_BRANCH="${SBCLI_BRANCH:-}"
 NR_HUGEPAGES="${NR_HUGEPAGES:-}"
-SBCLI_INSTALL_SOURCE="${SBCLI_BRANCH:+git+https://github.com/simplyblock-io/sbcli.git@${SBCLI_BRANCH}}"
+SBCLI_REPO_URL="https://github.com/simplyblock-io/sbcli.git"
+
+# Resolve SBCLI_BRANCH to a commit SHA before handing it to uv.
+#
+# `git+URL@REF` leaves uv to guess whether REF is a tag or a branch, and it
+# guesses tag: for SBCLI_BRANCH=R26.3 it ran
+#
+#   git fetch '+refs/tags/R26.3:refs/remotes/origin/tags/R26.3'
+#
+# which fails, because R26.3 exists only as refs/heads/R26.3. GitHub answers
+# an unknown ref with a 401, git then asks for a username, and with prompts
+# disabled the install dies as
+#
+#   fatal: could not read Username for 'https://github.com'
+#
+# -- an auth error that has nothing to do with credentials. This never showed
+# up before because every prior run passed main, which uv resolves fine; the
+# first release branch through this path (run 49095835936) hit it on all four
+# storage nodes at once.
+#
+# A commit SHA is uv's documented "install a commit" case, so there is nothing
+# left to guess. The SHA is resolved here, at run time, so this still tracks
+# the branch tip rather than pinning the script to one revision. A SHA passed
+# in directly is used as-is, and if the ref cannot be resolved we fall back to
+# the raw value rather than failing the bootstrap on a lookup.
+if [[ -n "${SBCLI_BRANCH}" ]]; then
+    _sbcli_ref="${SBCLI_BRANCH}"
+    if [[ ! "${_sbcli_ref}" =~ ^[0-9a-f]{40}$ ]]; then
+        _sbcli_sha="$(git ls-remote "${SBCLI_REPO_URL}" \
+            "refs/heads/${SBCLI_BRANCH}" "refs/tags/${SBCLI_BRANCH}" 2>/dev/null \
+            | head -1 | cut -f1)"
+        if [[ -n "${_sbcli_sha}" ]]; then
+            echo "Resolved SBCLI_BRANCH=${SBCLI_BRANCH} to ${_sbcli_sha}"
+            _sbcli_ref="${_sbcli_sha}"
+        else
+            echo "WARNING: could not resolve ${SBCLI_BRANCH} in ${SBCLI_REPO_URL};" \
+                 "passing it to uv as-is" >&2
+        fi
+    fi
+    SBCLI_INSTALL_SOURCE="git+${SBCLI_REPO_URL}@${_sbcli_ref}"
+fi
 SBCLI_INSTALL_SOURCE="${SBCLI_INSTALL_SOURCE:-${SBCLI_CMD}}"
 SPDK_IMAGE=""
 CPU_MASK=""
